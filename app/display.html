@@ -22,7 +22,8 @@
 
   /* ---------- main screen ---------- */
   #stage { position: relative; height: 100%; display: flex; align-items: center; justify-content: center;
-    gap: 4vmin; padding: 4vmin; cursor: pointer; }
+    gap: 4vmin; padding: 4vmin; cursor: default; }
+  #art, #title, #artist, #album, #origLine, #details, #lyTitle, #lyArtist, #lyAlbum { cursor: pointer; }
   #side { min-width: 0; display: flex; flex-direction: column; max-height: 100%; }
   #side > p, #side > span, #side > button { flex: none; }
   body.lyrics-show #side { padding-top: max(6vmin, var(--tbh)); }
@@ -1068,7 +1069,7 @@
     <div class="gStep">
       <h2>Where things are</h2>
       <ul class="gTour">
-        <li><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 15l4-4 5 5 3-3 4 4"/></svg><div><b>Tap the song</b><span>for the album, the band's story, credits, lyrics and similar bands.</span></div></li>
+        <li><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 15l4-4 5 5 3-3 4 4"/></svg><div><b>Tap the cover or the song name</b><span>for the album, the band's story, credits, lyrics and similar bands.</span></div></li>
         <li><svg viewBox="0 0 24 24"><path d="M3 20h18M5 20V6M9 20V4M13 20V8"/><circle cx="18" cy="15" r="4"/><circle cx="18" cy="15" r=".6"/></svg><div><b>Your records</b><span>This button at the top has your shelf, the songs you saved with the heart, and your listening stats.</span></div></li>
         <li><svg viewBox="0 0 24 24"><rect x="2" y="8" width="20" height="8" rx="4"/><circle cx="18" cy="12" r="2.5"/></svg><div><b>Listening on and off</b><span>The switch beside "Listening for music" turns the microphone on or off.</span></div></li>
         <li class="gPhone"><svg viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg><div><b>On your phone too</b><span>Settings &gt; Phone screen shows the same page on your phone.</span></div></li>
@@ -2599,7 +2600,9 @@ if (location.hash === "#phone") setTimeout(openPhoneSetup, 300);
 addEventListener("hashchange", () => { if (location.hash === "#phone") openPhoneSetup(); });
 
 // ---------------------------------------------------------------- wiring
-$("stage").addEventListener("click", e => { if (e.target.id === "findBtn" || e.target.closest("#actRow")) return; openInfo(); });
+// Only the cover and the song's own lines open its page; the empty space around them does nothing
+const INFO_TARGETS = "#art, #title, #artist, #album, #origLine, #details, #lyTitle, #lyArtist, #lyAlbum";
+$("stage").addEventListener("click", e => { if (e.target.closest(INFO_TARGETS)) openInfo(); });
 // a song played earlier: ask for its page, then open it
 async function openSong(spec) {
   if (!spec || !spec.title || !spec.artist) return;
