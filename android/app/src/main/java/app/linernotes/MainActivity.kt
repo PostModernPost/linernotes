@@ -52,6 +52,7 @@ class MainActivity : Activity() {
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         lastTouch = System.currentTimeMillis()
+        if (dark) { LinkService.screenOffWanted = false; keepOn(true) }      // a tap brings a dark screen back
         return super.dispatchTouchEvent(ev)
     }
 
@@ -371,7 +372,7 @@ class MainActivity : Activity() {
         }
         if (LinkService.screenOffWanted) {
             // Just woken (the PC came back, or the next song): stay at normal brightness for a minute first
-            val wait = wokeAt + 60_000 - System.currentTimeMillis()
+            val wait = LinkService.wokeAt + 60_000 - System.currentTimeMillis()
             if (!dark && wait > 0) { main.removeCallbacks(darkLater); main.postDelayed(darkLater, wait) }
             else if (!dark) goDark()
         }
@@ -379,7 +380,19 @@ class MainActivity : Activity() {
             // A song is playing: the screen stays on, whatever the page did (on a plain charger nothing else holds it)
             if (dark || !keptOn) keepOn(true)
         }
+        // The app turned the screen on by itself (the PC woke up, or a song started): a minute with nothing
+        // playing and nobody touching it, and it goes dark again. The next song wakes it.
+        val now = System.currentTimeMillis()
+        val playing = j != null && j.optJSONObject("track")?.optString("status") == "playing"
+        if (playing) quietSince = 0L else if (quietSince == 0L) quietSince = now
+        val woke = maxOf(LinkService.wokeAt, shownAt)
+        if (woke > 0 && lastTouch < woke && !playing && !dark && quietSince > 0 && now - maxOf(quietSince, woke) > 60_000) {
+            LinkService.screenOffWanted = true
+            goDark()
+        }
     }
+    private var quietSince = 0L
+    private var shownAt = 0L                      // the screen came on (by the PC over USB, the service, or the power button)
 
     private fun askNotifications() {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
@@ -406,7 +419,6 @@ class MainActivity : Activity() {
         }
     }
 
-    private var wokeAt = 0L
     private val darkLater = Runnable { if (LinkService.screenOffWanted && !dark) goDark() }
 
     /** Nothing playing for a while: go black and let the phone's own screen timeout switch it off. */
@@ -418,13 +430,16 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        wokeAt = System.currentTimeMillis(); keepOn(true)   // LinkService woke the screen: normal brightness, and a minute before it may go dark
+        keepOn(true)   // LinkService woke the screen: normal brightness, and a minute before it may go dark
     }
 
     override fun onResume() {
         super.onResume()
+        shownAt = System.currentTimeMillis()
         fullScreen()
-        if (dark && !LinkService.screenOffWanted) keepOn(true)
+        // The screen just came on (the power button, the PC over USB, or the next song): show it at normal
+        // brightness. With nothing playing and no one touching it, it goes dark again after a minute (onPcState).
+        if (dark) { LinkService.screenOffWanted = false; keepOn(true) }
         io.execute { Updater.check(this) }
         Pro.refresh()                    // bought, renewed or cancelled while the app was away
     }

@@ -37,6 +37,8 @@ class LinkService : Service() {
         @Volatile var screenOffWanted = false
         /** Liner Notes (on the PC, or on this phone) answered the last poll. */
         @Volatile var reachable = true
+        /** When this service last turned the screen on by itself (the PC came back, or the next song). */
+        @Volatile var wokeAt = 0L
         var onState: ((JSONObject?) -> Unit)? = null      // MainActivity listens for the PC's state
 
         fun start(c: Context, url: String) {
@@ -182,6 +184,7 @@ class LinkService : Service() {
     @SuppressLint("WakelockTimeout")
     @Suppress("DEPRECATION")
     private fun wakeScreen() {
+        wokeAt = System.currentTimeMillis()      // even if the PC already pressed the power button over USB
         if (!Pro.unlocked(this)) return          // waking the screen for the next song is part of Liner Notes Plus
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         if (pm.isInteractive) return
