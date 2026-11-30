@@ -2766,6 +2766,20 @@ async def _turntable_inner(app, mic, shz):
             if rec.last_jump and now - rec.last_jump[0] < 180:
                 ok.add(rec.last_jump[1])       # we moved on too early and the last song is still playing
             jumped = on_record is not None and on_record not in ok
+            # In the middle of a side of a record we're sure of, a song by someone else is usually a sample
+            # (Massive Attack's "Five Man Army" is heard as Al Green): stay on the record unless the next
+            # check names the same artist again. At the start of a side it may really be a new record.
+            a = norm(main_artist(res["artist"]))
+            mine = norm(main_artist(rec.track()["artist"] or rec.artist))
+            mid_side = rec.idx > 0 and rec.tracks[rec.idx - 1]["side"] == rec.tracks[rec.idx]["side"]
+            if on_record is None and mid_side and not getattr(rec, "tentative", False) and not rec.unconfirmed                     and a and mine and a not in mine and mine not in a:
+                offs = getattr(rec, "off_record", None) or []
+                if not offs or norm(main_artist(offs[-1]["artist"])) != a:
+                    rec.off_record = (offs + [{"title": res["title"], "artist": res["artist"]}])[-4:]
+                    misses = max(misses, 1)          # check again soon
+                    log(f"Shazam says '{res['title']}' by {res['artist']} in the middle of {rec.title}: "
+                        f"probably a sample, staying on the record unless the next check agrees")
+                    continue
             if on_record is None or jumped:
                 # Not on the guessed release, or not where it should be (a best-of, not the album): guess again
                 # the song before, to work out the record from two: only one Shazam actually heard on this record,
@@ -5677,7 +5691,11 @@ async def shazam_page(artist, title):
         return _shazam_pages[key]
     url = None
     try:
-        res = await asyncio.wait_for(shazam_client().search_track(f"{main_artist(artist)} {clean_title(title)}", limit=5), 8)
+        shz = shazam_client()
+        if not hasattr(shz, "search_track"):          # newer shazamio dropped search: the plain-Python copy has it
+            from shazam_lite import Shazam as _Lite
+            shz = _Lite()
+        res = await asyncio.wait_for(shz.search_track(f"{main_artist(artist)} {clean_title(title)}", limit=5), 8)
         hits = ((res or {}).get("tracks") or {}).get("hits") or (res or {}).get("hits") or []
         for h in hits:
             tr = h.get("track") or h
