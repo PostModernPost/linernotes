@@ -365,6 +365,11 @@ def album_kind(name, track_count=None, album_artist=None):
     return "album"
 
 
+def named_single(name, title, track_count=None):
+    """A release named after the song with only a few tracks (its mixes): the single, even without '- Single'."""
+    return bool(name and title) and norm(bare_album(name)) == norm(clean_title(title)) and         (track_count is None or 0 < track_count <= 7)
+
+
 def bare_album(name):
     """'Rumours (Super Deluxe)' / 'Dreams - Single' -> the name to search for."""
     n = re.sub(r"\s+-\s+(single|ep)$", "", (name or "").strip(), flags=re.I)
@@ -391,7 +396,8 @@ async def itunes_song_albums(http, artist, title, limit=50):
         out.append({"collection_id": cid, "album": x.get("collectionName"), "year": (x.get("releaseDate") or "")[:4],
                     "tracks": x.get("trackCount"), "album_artist": x.get("collectionArtistName") or x.get("artistName"),
                     "art": (x.get("artworkUrl100") or "").replace("100x100bb", "1000x1000bb") or None,
-                    "kind": album_kind(x.get("collectionName"), x.get("trackCount"), x.get("collectionArtistName"))})
+                    "kind": "single" if named_single(x.get("collectionName"), title, x.get("trackCount"))
+                    else album_kind(x.get("collectionName"), x.get("trackCount"), x.get("collectionArtistName"))})
     return out
 
 
@@ -1646,6 +1652,32 @@ async def add_sides(app):
         show_record(app, d, d.track())
 
 
+BAD_ALBUM_FORMATS = {"single", "compilation", "unofficial release", "promo", "sampler", "dvd", "dvd-video", "ep", "mixed"}
+
+
+async def discogs_studio_album(http, artist, title):
+    """The band's own studio album with this song on it, from Discogs (the earliest LP or CD album that isn't
+    a single, a compilation, live or unofficial). For a song Shazam files under its single."""
+    if not discogs_ready():
+        return None
+    try:
+        res = (await discogs_get(http, "/database/search", {"type": "master", "artist": main_artist(artist),
+                                                              "track": clean_title(title), "per_page": 30})).get("results", [])
+    except Exception as e:
+        log("studio album lookup (Discogs) failed:", repr(e))
+        return None
+    best = None
+    for r in res:
+        fm = {f.lower() for f in r.get("format") or []}
+        name = (r.get("title") or "").split(" - ", 1)[-1]
+        if "album" not in fm or fm & BAD_ALBUM_FORMATS or re.search(r"live", name, re.I):
+            continue
+        y = int(r.get("year") or 9999)
+        if best is None or y < best[0]:
+            best = (y, name)
+    return best[1] if best else None
+
+
 async def find_album_record(http, title, artist, album, medium=None, collection_id=None):
     """A song was recognized on a record, CD or tape: find its album's tracklist (Discogs, then Apple Music)
     so the next songs can follow in order. Returns (record, index of this song) or (None, None)."""
@@ -2377,11 +2409,19 @@ async def _turntable_inner(app, mic, shz):
                 return
             tried_albums.add(key)
             kind = album_kind(album)
+            if kind == "album" and named_single(album, song["title"]):
+                kind = "single"          # 'Unfinished Sympathy' for Unfinished Sympathy: the single, not Blue Lines
             found, idx, tentative = None, None, False
-            if kind in ("hits", "compilation"):
-                # Shazam often names a best-of or a compilation even when the original album is playing.
-                # Follow the original album for now; the next song shows which one it really is.
-                studio = studio_album(await itunes_song_albums(app["http"], song["artist"], song["title"]))
+            if kind in ("hits", "compilation", "single"):
+                # Shazam often names a best-of, a compilation or the single even when the original album is
+                # playing. Follow the original album for now; the next song shows which one it really is.
+                lp = await discogs_studio_album(app["http"], song["artist"], song["title"]) if kind == "single" else None
+                if lp:
+                    found, idx = await find_album_record(app["http"], song["title"], song["artist"], lp, medium)
+                    tentative = bool(found)
+                    if found:
+                        log(f"Shazam says '{album}' (single); trying the album '{lp}' first")
+                studio = None if found else studio_album(await itunes_song_albums(app["http"], song["artist"], song["title"]))
                 if studio:
                     found, idx = await find_album_record(app["http"], song["title"], song["artist"], studio["album"],
                                                          medium, studio["collection_id"])
@@ -2391,7 +2431,7 @@ async def _turntable_inner(app, mic, shz):
             if not found:
                 found, idx = await find_album_record(app["http"], song["title"], song["artist"], album, medium)
                 tentative = kind == "hits"
-            if not found and kind not in ("hits", "compilation"):
+            if not found and kind not in ("hits", "compilation", "single"):
                 # Shazam's album isn't a release Discogs or Apple Music can follow (often a single named on
                 # its own): follow the song's studio album instead, until the next song confirms it
                 others = [c for c in await itunes_song_albums(app["http"], song["artist"], song["title"])
