@@ -355,7 +355,7 @@
   .heart.on svg { fill: #e8556d; stroke: #e8556d; }
   .shareBtn svg { stroke-linecap: round; }
   #lyShare { display: inline-grid; margin-top: 1.4vmin; margin-left: .6em; }
-  /* share menu (PC; phones use their own share sheet) */
+  /* share menu (the PC, and the phone app: a story or a link) */
   #shareMenu { position: fixed; z-index: 30; display: none; background: #1c1c20; border: 1px solid rgba(255,255,255,.18); border-radius: 14px;
     padding: .5em; min-width: 15em; box-shadow: 0 14px 40px rgba(0,0,0,.6); font-size: clamp(14px, 2.4vmin, 17px); --ts: 1; }
   #shareMenu.on { display: block; }
@@ -976,6 +976,8 @@
   <div class="setting solo-only" style="cursor:default">
     <div>Working on its own<small>This phone listens with its own microphone. Connect it to Liner Notes on your PC to use the PC's microphone or line in and show what the PC plays. It also switches to a PC it knows by itself when one is on.</small></div>
     <button class="pill appSwitch">Connect to a PC</button></div>
+  <div class="setting app-only" id="storyRow" style="display:none">
+    <div>Offer an Instagram story for each record<small>Once a record is clearly playing, a silent notification offers to share it. Tap it, and Instagram opens with the picture ready. Nothing is posted until you post it.</small></div><div class="switch"></div></div>
   <div class="pc-only">
   <h3 class="group">Phone screen</h3>
   <div class="setting" id="phoneSetupRow" style="cursor:pointer">
@@ -2933,8 +2935,31 @@ async function copyText(t) {
   } catch (e) { return false; }
 }
 function closeShareMenu() { $("shareMenu").classList.remove("on"); }
-async function shareSong(t, anchor) {
+const CAN_STORY = IN_APP && typeof APP.shareStory === "function";       // older copies of the app can't
+function placeShareMenu(anchor) {
+  const m = $("shareMenu");
+  m.classList.add("on");
+  const r = (anchor || document.body).getBoundingClientRect(), mw = m.offsetWidth, mh = m.offsetHeight;
+  m.style.left = Math.max(10, Math.min(window.innerWidth - mw - 10, r.left + r.width / 2 - mw / 2)) + "px";
+  m.style.top = (r.bottom + mh + 12 < window.innerHeight ? r.bottom + 8 : Math.max(10, r.top - mh - 8)) + "px";
+}
+function shareSong(t, anchor) {
   if (!t || !t.id) return;
+  if (!CAN_STORY) return shareLink(t, anchor);
+  const m = $("shareMenu");
+  m.innerHTML = `<button data-act="story"><i>◎</i>Instagram story</button><button data-act="link"><i>⧉</i>Share a link</button>`;
+  placeShareMenu(anchor);
+  m.onclick = e => {
+    e.stopPropagation();
+    const b = e.target.closest("[data-act]"); if (!b) return;
+    closeShareMenu();
+    if (b.dataset.act === "link") { shareLink(t, anchor); return; }
+    toast("Making your story…");
+    const orig = settings.compMode === "original" ? "&orig=1" : "";
+    try { APP.shareStory(`${location.origin}/api/story.png?id=${encodeURIComponent(t.id)}${orig}`); } catch (err) { toast("Couldn't open Instagram."); }
+  };
+}
+async function shareLink(t, anchor) {
   let d;
   try { const r = await fetch("/api/share?id=" + encodeURIComponent(t.id)); d = await r.json(); if (!r.ok) throw 0; }
   catch (e) { toast("Couldn't get a link for this song."); return; }
@@ -2956,10 +2981,7 @@ async function shareSong(t, anchor) {
   m.innerHTML = `<div class="smHead">${esc(d.text)}</div>` + items.map(([ic, label, href, act]) => href
     ? `<a href="${esc(href)}" target="_blank" rel="noopener"><i>${ic}</i>${label}</a>`
     : `<button data-act="${act}"><i>${ic}</i>${label}</button>`).join("");
-  m.classList.add("on");
-  const r = (anchor || document.body).getBoundingClientRect(), mw = m.offsetWidth, mh = m.offsetHeight;
-  m.style.left = Math.max(10, Math.min(window.innerWidth - mw - 10, r.left + r.width / 2 - mw / 2)) + "px";
-  m.style.top = (r.bottom + mh + 12 < window.innerHeight ? r.bottom + 8 : Math.max(10, r.top - mh - 8)) + "px";
+  placeShareMenu(anchor);
   m.onclick = async e => {
     e.stopPropagation();
     if (e.target.closest("[data-act=copy]")) { toast((await copyText(line)) ? "Link copied." : "Couldn't copy it."); closeShareMenu(); }
@@ -3223,6 +3245,15 @@ if (IN_APP) {
   $("appPc").textContent = location.hostname;
   if (!APP_SOLO) fetch("/api/now").then(r => r.json()).then(d => { if (d.pc_name) $("appPc").textContent = d.pc_name; }).catch(() => {});
   $("appSolo").addEventListener("click", () => { try { APP.solo(); } catch (e) {} });
+  if (CAN_STORY) {
+    $("storyRow").style.display = "";
+    $("storyRow").classList.toggle("on", APP.storyOffer());
+    $("storyRow").addEventListener("click", () => {
+      const on = !$("storyRow").classList.contains("on");
+      $("storyRow").classList.toggle("on", on);
+      try { APP.setStoryOffer(on); } catch (e) {}
+    });
+  }
   $("appLog").addEventListener("click", () => { try { APP.shareLog(); } catch (e) {} });
   document.querySelectorAll(".appSwitch").forEach(b => b.addEventListener("click", () => { try { APP.switchPc(); } catch (e) {} }));
 }

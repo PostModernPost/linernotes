@@ -24,6 +24,9 @@ android {
         versionCode = appVersionCode
         versionName = appVersion
         buildConfigField("String", "ENGINE_VERSION", "\"$engineVersion\"")
+        // The Meta app's ID (a public number, not a secret). With it, sharing opens Instagram's story editor
+        // directly; while it's empty, Instagram asks first where the picture goes.
+        buildConfigField("String", "FACEBOOK_APP_ID", "\"\"")
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 

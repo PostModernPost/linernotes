@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -24,6 +25,7 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
@@ -106,6 +108,8 @@ class MainActivity : Activity() {
         connect()
         main.post(updateCheck)
         Pro.start(this)
+        // not when Android reopens the app from the recent apps list with the same old intent
+        if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) storyFrom(intent)
     }
 
     /** Look for a new version of the app every 15 minutes while it's open (the page asks whether to install it). */
@@ -430,6 +434,7 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        storyFrom(intent)
         keepOn(true)   // LinkService woke the screen: normal brightness, and a minute before it may go dark
     }
 
@@ -536,6 +541,41 @@ class MainActivity : Activity() {
         }
     }
 
+    /** The "Share this record" notification was tapped. */
+    private fun storyFrom(i: Intent) { i.getStringExtra(LinkService.EXTRA_STORY)?.let { shareStory(it) } }
+
+    /** Open Instagram with the story picture at [url] in place. The person posts it there. */
+    private fun shareStory(url: String) {
+        Thread {
+            try {
+                val dir = File(cacheDir, "shared").apply { mkdirs() }
+                val f = File(dir, "story.png")
+                val conn = URL(url).openConnection()
+                conn.connectTimeout = 5_000; conn.readTimeout = 20_000
+                Link.token(this, url)?.let { conn.setRequestProperty("X-LinerNotes-Device", it) }
+                conn.getInputStream().use { inp -> f.outputStream().use { inp.copyTo(it) } }
+                val uri = FileProvider.getUriForFile(this, "$packageName.files", f)
+                main.post { openInstagram(uri) }
+            } catch (e: Exception) {
+                main.post { Toast.makeText(this, "Couldn't make the story picture.", Toast.LENGTH_LONG).show() }
+            }
+        }.start()
+    }
+
+    private fun openInstagram(uri: Uri) {
+        fun send() = Intent(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM, uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val tries = mutableListOf<Intent>()
+        if (BuildConfig.FACEBOOK_APP_ID.isNotEmpty())
+            tries += Intent("com.instagram.share.ADD_TO_STORY").setDataAndType(uri, "image/png").setPackage("com.instagram.android")
+                .putExtra("source_application", BuildConfig.FACEBOOK_APP_ID).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        tries += send().setPackage("com.instagram.android")
+        tries += Intent.createChooser(send(), "Share")          // Instagram isn't on this phone
+        for (i in tries) {
+            try { startActivity(i); return } catch (e: ActivityNotFoundException) { }
+        }
+    }
+
     /** What the page (setup page or the PC's screen) can ask the app to do. */
     inner class Bridge {
         @JavascriptInterface fun keepAwake(on: Boolean) = main.post {
@@ -549,6 +589,13 @@ class MainActivity : Activity() {
         @JavascriptInterface fun screenOff() = main.post { goDark() }.let { }
         @JavascriptInterface fun share(title: String?, text: String?, url: String?) = main.post { shareText(title ?: "", text ?: "", url ?: "") }.let { }
         @JavascriptInterface fun shareImage(url: String, name: String) = this@MainActivity.shareImage(url, name)
+        @JavascriptInterface fun shareStory(url: String) = this@MainActivity.shareStory(url)
+        // a notification for each new record, offering to share it as a story
+        @JavascriptInterface fun storyOffer(): Boolean = Link.prefs(this@MainActivity).getBoolean("storyOffer", false)
+        @JavascriptInterface fun setStoryOffer(on: Boolean) {
+            Link.prefs(this@MainActivity).edit().putBoolean("storyOffer", on).apply()
+            if (on) main.post { askNotifications() }
+        }
         @JavascriptInterface fun openUrl(url: String) = main.post { if (url.startsWith("https://")) openExternal(Uri.parse(url)) }.let { }
         @JavascriptInterface fun shareLog() = io.execute { shareLogFile() }
         @JavascriptInterface fun mode(): String = if (Engine.isLocal(server)) "solo" else "pc"

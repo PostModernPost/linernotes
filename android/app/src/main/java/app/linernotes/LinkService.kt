@@ -19,6 +19,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.net.URLEncoder
 
 /**
  * Runs while the app is connected to the PC, so it keeps working with the screen off:
@@ -31,6 +32,8 @@ class LinkService : Service() {
     companion object {
         const val CHANNEL = "link"
         const val EXTRA_URL = "url"
+        const val STORY_CHANNEL = "story"
+        const val EXTRA_STORY = "story"
         @Volatile var running = false
         @Volatile var serverUrl: String? = null
         /** The screen should stay dark (nothing playing for a while, or the PC is asleep). MainActivity reads this. */
@@ -135,6 +138,7 @@ class LinkService : Service() {
             val j = try { JSONObject(r.second) } catch (e: Exception) { null }
             if (j != null) {
                 handleScreen(j, pcWasAway)
+                try { offerStory(url, j) } catch (e: Exception) { }
                 onState?.invoke(j)
                 val mic = j.optJSONObject("mic")
                 val mode = mic?.optString("mode", "off") ?: "off"
@@ -179,6 +183,45 @@ class LinkService : Service() {
             screenOffWanted = false
             wakeScreen()
         }
+    }
+
+    private var storyKey = ""
+    private val storySongs = HashSet<String>()
+
+    /** Settings > This phone: once two songs agree on the record, offer to share it as a story (once per record in 12 hours). */
+    private fun offerStory(url: String, j: JSONObject) {
+        val prefs = Link.prefs(this)
+        if (!prefs.getBoolean("storyOffer", false)) return
+        val t = j.optJSONObject("track") ?: return
+        val album = t.optString("album")
+        if (t.optString("status") != "playing" || t.optString("medium") != "vinyl" || album.isEmpty() || t.isNull("album") ||
+            t.optString("source") !in listOf("record", "turntable", "manual")) return
+        val key = album.lowercase()
+        if (key != storyKey) { storyKey = key; storySongs.clear() }
+        storySongs.add(t.optString("title"))
+        if (storySongs.size < 2) return
+        val now = System.currentTimeMillis()
+        if (prefs.getString("storyLast", "") == key && now - prefs.getLong("storyLastAt", 0L) < 12 * 3600_000L) return
+        prefs.edit().putString("storyLast", key).putLong("storyLastAt", now).apply()
+
+        val nm = getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(STORY_CHANNEL) == null) {
+            nm.createNotificationChannel(NotificationChannel(STORY_CHANNEL, "Share a record", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "Offers an Instagram story when you put a record on"
+                setSound(null, null)            // a record is playing, and this phone may be listening to it
+                enableVibration(false)
+            })
+        }
+        val picture = url.trimEnd('/') + "/api/story.png?id=" + URLEncoder.encode(t.optString("id"), "UTF-8")
+        val open = PendingIntent.getActivity(this, 1, Intent(this, MainActivity::class.java).putExtra(EXTRA_STORY, picture),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        nm.notify(2, (if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, STORY_CHANNEL) else @Suppress("DEPRECATION") Notification.Builder(this))
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle("Share $album as a story?")
+            .setContentText("Tap to open it in Instagram")
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .build())
     }
 
     @SuppressLint("WakelockTimeout")

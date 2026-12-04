@@ -300,3 +300,92 @@ def _png(img):
     buf = io.BytesIO()
     img.save(buf, "PNG", optimize=True)
     return buf.getvalue()
+
+
+# ---------------------------------------------------------------- a story picture for one record or song
+STORY_W, STORY_H = 1080, 1920       # Instagram covers about 250 px at the top and 340 px at the bottom
+
+
+def render_story(t, img, fonts_dir):
+    """What's playing as a 9:16 picture for a story. t: the track; img: its cover (PIL image or None). Returns PNG bytes."""
+    from PIL import Image, ImageDraw, ImageFilter, ImageFont
+    W_, H_ = STORY_W, STORY_H
+    F = _fonts(fonts_dir)
+    FG, DIM, GOLD = (244, 241, 234), (200, 196, 189), (201, 160, 74)
+
+    def font(name, size):
+        try:
+            return ImageFont.truetype(os.path.join(fonts_dir, name), size)
+        except Exception:
+            return ImageFont.load_default(size)
+
+    base = _base_color(img)
+    card = Image.new("RGB", (W_, H_), base)
+    if img is not None:
+        # the middle of the cover, hugely blurred, behind everything
+        w, h = img.size
+        cw = max(1, min(w, int(h * W_ / H_)))
+        bg = img.convert("RGB").crop(((w - cw) // 2, 0, (w - cw) // 2 + cw, h)).resize((W_ // 12, H_ // 12))
+        bg = bg.filter(ImageFilter.GaussianBlur(7)).resize((W_, H_), Image.BICUBIC)
+        card = Image.blend(bg, card, 0.5)
+    fade = Image.linear_gradient("L").resize((W_, H_))
+    card = Image.composite(Image.new("RGB", (W_, H_), (11, 11, 12)), card, fade.point(lambda v: 40 + int(v * 0.6)))
+
+    medium = t.get("medium") if t.get("source") in ("turntable", "record", "manual") else None
+    vinyl = medium == "vinyl"
+    size = 730 if vinyl else 760
+    x, y = (90 if vinyl else (W_ - size) // 2), 350
+    shadow = Image.new("L", (W_, H_), 0)
+    ImageDraw.Draw(shadow).rounded_rectangle((x, y + 24, x + size, y + size + 24), 18, fill=150)
+    card.paste((0, 0, 0), (0, 0), shadow.filter(ImageFilter.GaussianBlur(30)))
+    if vinyl:
+        # the record, halfway out of its sleeve (drawn at double size, so its edges are smooth)
+        n = size - 40
+        disc = Image.new("RGBA", (n * 2, n * 2), (0, 0, 0, 0))
+        dd = ImageDraw.Draw(disc)
+        dd.ellipse((0, 0, n * 2 - 1, n * 2 - 1), fill=(16, 16, 18, 255))
+        for r in range(int(n * .42), n - 16, 14):
+            dd.ellipse((n - r, n - r, n + r, n + r), outline=(48, 48, 53, 255), width=3)
+        for r, col in ((int(n * .34), GOLD), (int(n * .03), (16, 16, 18))):
+            dd.ellipse((n - r, n - r, n + r, n + r), fill=col + (255,))
+        disc = disc.resize((n, n), Image.LANCZOS)
+        card.paste(disc, (W_ - 80 - n, y + 20), disc)
+    tile, mask = _cover(img, size, 14)
+    card.paste(tile, (x, y), mask)
+
+    d = ImageDraw.Draw(card)
+
+    def center(text, f, yy, fill):
+        d.text(((W_ - d.textlength(text, font=f)) / 2, yy), text, font=f, fill=fill)
+
+    kick = {"vinyl": "NOW SPINNING ON VINYL", "cassette": "NOW PLAYING ON TAPE", "cd": "NOW PLAYING ON CD"}.get(medium, "NOW PLAYING")
+    center(kick, font("Inter-SemiBold.otf", 36), 272, GOLD)
+
+    album, song = t.get("album") or "", t.get("title") or ""
+    if medium in ("vinyl", "cassette", "cd") and album:       # a record: the album is the headline
+        head, who, small = album, t.get("album_artist") or t.get("artist") or "", song
+    else:
+        head, who, small = song, t.get("artist") or "", album
+    if small == head:
+        small = ""
+    maxw, yy = W_ - 2 * 90, y + size + 60
+    hf, step = font("InterDisplay-Black.otf", 76), 88
+    lines = _wrap(d, head, hf, maxw, 2)
+    if lines and lines[-1].endswith("…"):                     # a long name: smaller, on three lines
+        hf, step = font("InterDisplay-Black.otf", 52), 60
+        lines = _wrap(d, head, hf, maxw, 3)
+    for line in lines:
+        center(line, hf, yy, FG)
+        yy += step
+    yy += 12
+    wf, sf = font("Inter-SemiBold.otf", 46), font("Inter-Regular.otf", 36)
+    center(_fit(d, who, wf, maxw), wf, yy, FG)
+    if small:
+        center(_fit(d, small, sf, maxw), sf, yy + 70, DIM)
+    try:
+        import logo
+        lk = logo.draw_lockup(44, os.path.join(fonts_dir, "InterDisplay-Bold.otf"))
+        card.paste(lk, ((W_ - lk.width) // 2, 1510), lk)
+    except Exception:
+        center("Liner Notes", F["brand"], 1510, FG)
+    return _png(card)

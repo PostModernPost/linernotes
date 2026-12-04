@@ -16,6 +16,11 @@
 
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
+    <!-- sharing a story -->
+    <queries>
+        <package android:name="com.instagram.android" />
+    </queries>
+
     <application
         android:label="Liner Notes"
         android:icon="@mipmap/ic_launcher"
