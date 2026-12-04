@@ -309,7 +309,7 @@ STORY_W, STORY_H = 1080, 1920       # Instagram covers about 250 px at the top a
 def render_story(t, img, fonts_dir, album_only=False):
     """What's playing as a 9:16 picture for a story. t: the track; img: its cover (PIL image or None).
     album_only: leave the song out. Returns PNG bytes."""
-    from PIL import Image, ImageDraw, ImageFilter, ImageFont
+    from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
     W_, H_ = STORY_W, STORY_H
     F = _fonts(fonts_dir)
     FG, DIM, GOLD = (244, 241, 234), (200, 196, 189), (201, 160, 74)
@@ -329,30 +329,63 @@ def render_story(t, img, fonts_dir, album_only=False):
         bg = img.convert("RGB").crop(((w - cw) // 2, 0, (w - cw) // 2 + cw, h)).resize((W_ // 12, H_ // 12))
         bg = bg.filter(ImageFilter.GaussianBlur(7)).resize((W_, H_), Image.BICUBIC)
         card = Image.blend(bg, card, 0.5)
+    # Whatever the cover, the background ends up at about the same middling brightness, so a black sleeve and a
+    # black record both stand out from it; it darkens toward the bottom, behind the words
+    r, g, b = card.resize((1, 1), Image.BOX).getpixel((0, 0))
+    lum = 0.3 * r + 0.59 * g + 0.11 * b
+    if lum < 105:
+        k = min(2.2, 105 / max(lum, 1))
+        lift = int(105 - lum * k)                              # nearly black covers: brightening isn't enough
+        card = card.point(lambda v: min(255, int(v * k + lift)))
+    else:
+        card = card.point(lambda v: int(v * 105 / lum))
+    card = Image.blend(card, Image.new("RGB", (W_, H_), card.resize((1, 1), Image.BOX).getpixel((0, 0))), 0.5)     # no glaring or black patches
     fade = Image.linear_gradient("L").resize((W_, H_))
-    card = Image.composite(Image.new("RGB", (W_, H_), (11, 11, 12)), card, fade.point(lambda v: 40 + int(v * 0.6)))
+    card = Image.composite(Image.new("RGB", (W_, H_), (11, 11, 12)), card, fade.point(lambda v: min(225, max(0, int((v - 70) * 1.7)))))
 
     medium = t.get("medium") if t.get("source") in ("turntable", "record", "manual") else None
     vinyl = medium == "vinyl"
     size = 730 if vinyl else 760
     x, y = (90 if vinyl else (W_ - size) // 2), 350
+    n = size - 40                                              # the record's width
+    dx, dy = W_ - 80 - n, y + 20
     shadow = Image.new("L", (W_, H_), 0)
-    ImageDraw.Draw(shadow).rounded_rectangle((x, y + 24, x + size, y + size + 24), 18, fill=150)
-    card.paste((0, 0, 0), (0, 0), shadow.filter(ImageFilter.GaussianBlur(30)))
+    sd = ImageDraw.Draw(shadow)
+    sd.rounded_rectangle((x, y + 18, x + size, y + size + 18), 18, fill=130)
+    if vinyl:
+        sd.ellipse((dx, dy + 18, dx + n, dy + n + 18), fill=130)
+    card.paste((0, 0, 0), (0, 0), shadow.filter(ImageFilter.GaussianBlur(24)))
     if vinyl:
         # the record, halfway out of its sleeve (drawn at double size, so its edges are smooth)
-        n = size - 40
         disc = Image.new("RGBA", (n * 2, n * 2), (0, 0, 0, 0))
         dd = ImageDraw.Draw(disc)
-        dd.ellipse((0, 0, n * 2 - 1, n * 2 - 1), fill=(16, 16, 18, 255))
-        for r in range(int(n * .42), n - 16, 14):
-            dd.ellipse((n - r, n - r, n + r, n + r), outline=(48, 48, 53, 255), width=3)
-        for r, col in ((int(n * .34), GOLD), (int(n * .03), (16, 16, 18))):
-            dd.ellipse((n - r, n - r, n + r, n + r), fill=col + (255,))
+        dd.ellipse((0, 0, n * 2 - 1, n * 2 - 1), fill=(150, 148, 144, 255))             # a light rim
+        dd.ellipse((5, 5, n * 2 - 6, n * 2 - 6), fill=(17, 17, 19, 255))
+        for r in range(int(n * .42), n - 22, 14):
+            dd.ellipse((n - r, n - r, n + r, n + r), outline=(62, 62, 68, 255), width=3)
+        # light catching the grooves
+        shine = Image.new("L", (n * 2, n * 2), 0)
+        hd = ImageDraw.Draw(shine)
+        for a, w, v in ((-28, 13, 70), (-28, 6, 60), (24, 9, 45)):
+            hd.pieslice((8, 8, n * 2 - 9, n * 2 - 9), a - w, a + w, fill=v)
+        shine = shine.resize((n // 2, n // 2)).filter(ImageFilter.GaussianBlur(9)).resize((n * 2, n * 2), Image.BICUBIC)
+        inside = Image.new("L", (n * 2, n * 2), 0)
+        ImageDraw.Draw(inside).ellipse((6, 6, n * 2 - 7, n * 2 - 7), fill=255)
+        disc.paste((255, 250, 240, 255), (0, 0), ImageChops.multiply(shine, inside))
         disc = disc.resize((n, n), Image.LANCZOS)
-        card.paste(disc, (W_ - 80 - n, y + 20), disc)
+        card.paste(disc, (dx, dy), disc)
+        # the sleeve's shadow on the record
+        edge = Image.new("L", (W_, H_), 0)
+        ImageDraw.Draw(edge).rectangle((x + size - 10, y + 10, x + size + 10, y + size - 10), fill=190)
+        on_disc = Image.new("L", (W_, H_), 0)
+        on_disc.paste(disc.getchannel("A"), (dx, dy))
+        card.paste((0, 0, 0), (0, 0), ImageChops.multiply(edge.filter(ImageFilter.GaussianBlur(9)), on_disc))
     tile, mask = _cover(img, size, 14)
     card.paste(tile, (x, y), mask)
+    # a thin light edge, so a dark sleeve doesn't melt into the background
+    line = Image.new("L", (W_, H_), 0)
+    ImageDraw.Draw(line).rounded_rectangle((x, y, x + size - 1, y + size - 1), 14, outline=95, width=2)
+    card.paste((255, 255, 255), (0, 0), line)
 
     d = ImageDraw.Draw(card)
 
@@ -360,7 +393,11 @@ def render_story(t, img, fonts_dir, album_only=False):
         d.text(((W_ - d.textlength(text, font=f)) / 2, yy), text, font=f, fill=fill)
 
     kick = {"vinyl": "NOW SPINNING ON VINYL", "cassette": "NOW PLAYING ON TAPE", "cd": "NOW PLAYING ON CD"}.get(medium, "NOW PLAYING")
-    center(kick, font("Inter-SemiBold.otf", 36), 272, GOLD)
+    kf = font("InterDisplay-Bold.otf", 64)
+    under = Image.new("L", (W_, H_), 0)                        # a soft shadow, so it reads over any color
+    ImageDraw.Draw(under).text(((W_ - d.textlength(kick, font=kf)) / 2, 257), kick, font=kf, fill=255, stroke_width=5, stroke_fill=255)
+    card.paste((0, 0, 0), (0, 0), under.filter(ImageFilter.GaussianBlur(10)).point(lambda v: int(v * 0.75)))
+    center(kick, kf, 254, (255, 220, 145))
 
     album, song = t.get("album") or "", t.get("title") or ""
     if album and (album_only or medium in ("vinyl", "cassette", "cd")):       # a record: the album is the headline
@@ -385,8 +422,8 @@ def render_story(t, img, fonts_dir, album_only=False):
         center(_fit(d, small, sf, maxw), sf, yy + 70, DIM)
     try:
         import logo
-        lk = logo.draw_lockup(44, os.path.join(fonts_dir, "InterDisplay-Bold.otf"))
-        card.paste(lk, ((W_ - lk.width) // 2, 1510), lk)
+        lk = logo.draw_lockup(84, os.path.join(fonts_dir, "InterDisplay-Bold.otf"))
+        card.paste(lk, ((W_ - lk.width) // 2, 1488), lk)
     except Exception:
-        center("Liner Notes", F["brand"], 1510, FG)
+        center("Liner Notes", font("InterDisplay-Bold.otf", 52), 1500, FG)
     return _png(card)
