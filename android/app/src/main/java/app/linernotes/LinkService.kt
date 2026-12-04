@@ -11,6 +11,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
@@ -34,6 +35,7 @@ class LinkService : Service() {
         const val EXTRA_URL = "url"
         const val STORY_CHANNEL = "story"
         const val EXTRA_STORY = "story"
+        const val STORY_NOTE = 2
         @Volatile var running = false
         @Volatile var serverUrl: String? = null
         /** The screen should stay dark (nothing playing for a while, or the PC is asleep). MainActivity reads this. */
@@ -213,13 +215,17 @@ class LinkService : Service() {
             })
         }
         val picture = url.trimEnd('/') + "/api/story.png?id=" + URLEncoder.encode(t.optString("id"), "UTF-8")
-        val open = PendingIntent.getActivity(this, 1, Intent(this, MainActivity::class.java).putExtra(EXTRA_STORY, picture),
+        fun open(code: Int, options: String) = PendingIntent.getActivity(this, code,
+            Intent(this, MainActivity::class.java).putExtra(EXTRA_STORY, picture + options),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        nm.notify(2, (if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, STORY_CHANNEL) else @Suppress("DEPRECATION") Notification.Builder(this))
+        val justAlbum = open(1, "&show=album")
+        nm.notify(STORY_NOTE, (if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, STORY_CHANNEL) else @Suppress("DEPRECATION") Notification.Builder(this))
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle("Share $album as a story?")
             .setContentText("Tap to open it in Instagram")
-            .setContentIntent(open)
+            .setContentIntent(justAlbum)
+            .addAction(Notification.Action.Builder(null as Icon?, "Just the album", justAlbum).build())
+            .addAction(Notification.Action.Builder(null as Icon?, "Song and album", open(2, "&now=1")).build())
             .setAutoCancel(true)
             .build())
     }

@@ -2947,7 +2947,9 @@ function shareSong(t, anchor) {
   if (!t || !t.id) return;
   if (!CAN_STORY) return shareLink(t, anchor);
   const m = $("shareMenu");
-  m.innerHTML = `<button data-act="story"><i>◎</i>Instagram story</button><button data-act="link"><i>⧉</i>Share a link</button>`;
+  m.innerHTML = `<div class="smHead">Instagram story</div>` +
+    (t.album ? `<button data-act="album"><i>◎</i>Just the album</button><button data-act="story"><i>◎</i>Song and album</button>`
+             : `<button data-act="story"><i>◎</i>The song</button>`) + `<button data-act="link"><i>⧉</i>Share a link</button>`;
   placeShareMenu(anchor);
   m.onclick = e => {
     e.stopPropagation();
@@ -2955,8 +2957,8 @@ function shareSong(t, anchor) {
     closeShareMenu();
     if (b.dataset.act === "link") { shareLink(t, anchor); return; }
     toast("Making your story…");
-    const orig = settings.compMode === "original" ? "&orig=1" : "";
-    try { APP.shareStory(`${location.origin}/api/story.png?id=${encodeURIComponent(t.id)}${orig}`); } catch (err) { toast("Couldn't open Instagram."); }
+    const opts = (settings.compMode === "original" ? "&orig=1" : "") + (b.dataset.act === "album" ? "&show=album" : "");
+    try { APP.shareStory(`${location.origin}/api/story.png?id=${encodeURIComponent(t.id)}${opts}`); } catch (err) { toast("Couldn't open Instagram."); }
   };
 }
 async function shareLink(t, anchor) {

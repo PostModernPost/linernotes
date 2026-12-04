@@ -306,8 +306,9 @@ def _png(img):
 STORY_W, STORY_H = 1080, 1920       # Instagram covers about 250 px at the top and 340 px at the bottom
 
 
-def render_story(t, img, fonts_dir):
-    """What's playing as a 9:16 picture for a story. t: the track; img: its cover (PIL image or None). Returns PNG bytes."""
+def render_story(t, img, fonts_dir, album_only=False):
+    """What's playing as a 9:16 picture for a story. t: the track; img: its cover (PIL image or None).
+    album_only: leave the song out. Returns PNG bytes."""
     from PIL import Image, ImageDraw, ImageFilter, ImageFont
     W_, H_ = STORY_W, STORY_H
     F = _fonts(fonts_dir)
@@ -362,8 +363,8 @@ def render_story(t, img, fonts_dir):
     center(kick, font("Inter-SemiBold.otf", 36), 272, GOLD)
 
     album, song = t.get("album") or "", t.get("title") or ""
-    if medium in ("vinyl", "cassette", "cd") and album:       # a record: the album is the headline
-        head, who, small = album, t.get("album_artist") or t.get("artist") or "", song
+    if album and (album_only or medium in ("vinyl", "cassette", "cd")):       # a record: the album is the headline
+        head, who, small = album, t.get("album_artist") or t.get("artist") or "", "" if album_only else song
     else:
         head, who, small = song, t.get("artist") or "", album
     if small == head:

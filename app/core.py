@@ -5215,18 +5215,22 @@ async def api_recap_png(request):
 
 async def api_story_png(request):
     """The song or record as a 9:16 picture for an Instagram story. orig=1: the song's original album instead of
-    the compilation it's on, for screens set to show that."""
+    the compilation it's on, for screens set to show that. show=album: without the song. now=1: the song playing now,
+    if it's still the same record (the reminder may be tapped a few songs later)."""
     st: State = request.app["state"]
     tid = request.query.get("id", "")
     t = st.track if st.track and st.track.get("id") == tid else st.history.get(tid)
     if not t or not t.get("title"):
         return web.json_response({"error": "nothing to share"}, status=404)
+    if request.query.get("now") == "1" and st.track and st.track.get("status") == "playing"             and norm(st.track.get("album")) == norm(t.get("album")):
+        t = st.track
     o = t.get("original") or {}
     if request.query.get("orig") == "1" and o.get("album") and not o.get("also"):
         t = {**t, "album": o["album"], "album_artist": t.get("artist"), "art": o.get("art") or t.get("art")}
     images = await _recap_images(request.app["http"], [t.get("art")])
     png = await asyncio.get_running_loop().run_in_executor(
-        None, recap.render_story, t, images.get(t.get("art")), os.path.join(HERE, "fonts"))
+        None, recap.render_story, t, images.get(t.get("art")), os.path.join(HERE, "fonts"),
+        request.query.get("show") == "album")
     return web.Response(body=png, content_type="image/png", headers={"Cache-Control": "no-store"})
 
 

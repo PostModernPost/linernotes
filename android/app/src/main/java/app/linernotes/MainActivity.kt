@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.NotificationManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -542,14 +543,21 @@ class MainActivity : Activity() {
     }
 
     /** The "Share this record" notification was tapped. */
-    private fun storyFrom(i: Intent) { i.getStringExtra(LinkService.EXTRA_STORY)?.let { shareStory(it) } }
+    private fun storyFrom(i: Intent) {
+        val url = i.getStringExtra(LinkService.EXTRA_STORY) ?: return
+        getSystemService(NotificationManager::class.java).cancel(LinkService.STORY_NOTE)      // its buttons don't close it by themselves
+        shareStory(url)
+    }
 
     /** Open Instagram with the story picture at [url] in place. The person posts it there. */
     private fun shareStory(url: String) {
         Thread {
             try {
                 val dir = File(cacheDir, "shared").apply { mkdirs() }
-                val f = File(dir, "story.png")
+                // A new name each time: Instagram remembers a picture by its address and would show the last one again
+                val now = System.currentTimeMillis()
+                dir.listFiles()?.forEach { if (it.name.startsWith("story") && now - it.lastModified() > 24 * 3600_000L) it.delete() }
+                val f = File(dir, "story-$now.png")
                 val conn = URL(url).openConnection()
                 conn.connectTimeout = 5_000; conn.readTimeout = 20_000
                 Link.token(this, url)?.let { conn.setRequestProperty("X-LinerNotes-Device", it) }
