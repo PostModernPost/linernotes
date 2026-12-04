@@ -579,9 +579,17 @@ class MainActivity : Activity() {
                 .putExtra("source_application", BuildConfig.FACEBOOK_APP_ID).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         tries += send().setPackage("com.instagram.android")
         tries += Intent.createChooser(send(), "Share")          // Instagram isn't on this phone
-        for (i in tries) {
-            try { startActivity(i); return } catch (e: ActivityNotFoundException) { }
+        fun go() {
+            for (i in tries) {
+                try { startActivity(i); return } catch (e: ActivityNotFoundException) { }
+            }
         }
+        // With an unfinished story still open, Instagram ignores the new picture and shows the old one again.
+        // Opening it afresh first closes that story.
+        val fresh = packageManager.getLaunchIntentForPackage("com.instagram.android")
+        if (fresh == null) { go(); return }
+        try { startActivity(fresh.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) } catch (e: Exception) { }
+        main.postDelayed({ go() }, 300)
     }
 
     /** What the page (setup page or the PC's screen) can ask the app to do. */
