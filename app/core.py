@@ -83,6 +83,7 @@ CFG = {
     "phone_off_minutes": 0,        # USB phone screen turns off after this long with nothing playing (0 = never)
     "listening_paused": False,     # the listener turned listening off (main screen or Settings) until turned back on
     "album_mode": False,           # a whole album is playing: a first song that doesn't open the band's album may be on a compilation
+    "lyrics_version": "explicit",  # when a song's lyrics exist both ways: "explicit" or "clean"
     "follow_album": True,          # after a song is recognized on physical media, follow its album's tracklist
     "guide_done": False,           # the first-time guide was finished or skipped
     "stylus_since": None,          # when the current stylus went on (unix time); None = since the first record in Liner Notes
@@ -492,9 +493,24 @@ def main_artist(artist):
 
 
 async def _lrclib(http, params):
-    async with http.get("https://lrclib.net/api/search?" + urllib.parse.urlencode(params),
-                        headers={"User-Agent": "LinerNotes/1.0 +https://github.com/PostModernPost/linernotes"}) as r:
-        return (await r.json(content_type=None)) or []
+    for wait in (2, None):
+        async with http.get("https://lrclib.net/api/search?" + urllib.parse.urlencode(params),
+                            headers={"User-Agent": "LinerNotes/1.0 +https://github.com/PostModernPost/linernotes"}) as r:
+            found = await r.json(content_type=None)
+            if isinstance(found, list) or found is None:
+                return found or []
+            status = r.status
+        if wait:
+            await asyncio.sleep(wait)          # busy: it answers with an error message instead of a list
+    raise RuntimeError(f"LRCLIB answered {status}")
+
+
+def _pick_lrclib_entry(results, duration_s):
+    """The entry _pick_lrclib takes its lyrics from."""
+    if duration_s:
+        results = sorted(results, key=lambda x: abs((x.get("duration") or 0) - duration_s))
+    return next((x for x in results if x.get("syncedLyrics")), None) or \
+        next((x for x in results if x.get("plainLyrics") or x.get("instrumental")), None)
 
 
 def _pick_lrclib(results, duration_s):
@@ -509,6 +525,37 @@ def _pick_lrclib(results, duration_s):
         if res.get("instrumental"):
             return "(Instrumental)", None
     return None
+
+
+STRONG_WORDS = re.compile(
+    r"\b(?:\w*fuck\w*|\w*shit\w*|bitch\w*|nigg\w*|puss(?:y|ies)|dick\w{0,2}|cunt\w*|cocks?|hoes?|whores?|sluts?|"
+    r"\w*asshole\w*|goddamn\w*|bastards?)\b", re.I)
+
+
+def _choose_version(results, base, duration_s, want):
+    """The same song is often on LRCLIB twice: as sung, and with the swearing taken out. Keep the entries of
+    the version the listener wants. base: the entry that would be used otherwise; an entry that isn't the
+    same lyrics as base, or isn't about as long as the song, is left out. Returns [] when there's only one version."""
+    words = lambda x: set(re.findall(r"\w+", STRONG_WORDS.sub(" ", x.get("plainLyrics") or "").lower()))
+    count = lambda x: len(STRONG_WORDS.findall(x.get("plainLyrics") or ""))
+    mine = words(base)
+    if not mine:
+        return []
+    length = duration_s or base.get("duration") or 0
+    same = []
+    for x in results:
+        w = words(x)
+        if not w or (length and x.get("duration") and abs(x["duration"] - length) > 12):
+            continue
+        if len(w & mine) >= 0.6 * max(len(w), len(mine)):
+            same.append((count(x), x))
+    if not same:
+        return []
+    low, high = min(n for n, _ in same), max(n for n, _ in same)
+    if high < 2 or low * 2 > high:
+        return []                          # they all say the same
+    middle = (low + high) / 2
+    return [x for n, x in same if (n > middle) == (want != "clean")]
 
 
 async def fetch_lyrics(http, artist, title, album, duration_s=None):
@@ -535,11 +582,25 @@ async def fetch_lyrics(http, artist, title, album, duration_s=None):
         except Exception as e:
             log("lyrics lookup failed:", e)
             break
+        matching = lambda found: [x for x in found if norm(lead) in norm(x.get("artistName")) and
+                                  norm(clean_title(x.get("trackName"))) == norm(short)]
         if "q" in params:       # a loose search can return other songs; keep the ones that match
-            results = [x for x in results if norm(lead) in norm(x.get("artistName")) and
-                       norm(clean_title(x.get("trackName"))) == norm(short)]
+            results = matching(results)
         got = _pick_lrclib(results, duration_s)
         if got:
+            base = _pick_lrclib_entry(results, duration_s)
+            if not base.get("plainLyrics"):
+                return got
+            if "q" not in params:           # the other version may only turn up in a looser search
+                try:
+                    results = results + matching(await asyncio.wait_for(_lrclib(http, tries[-1]), 8))
+                except Exception as e:
+                    log("lyrics: couldn't look for another version:", repr(e))
+            want = CFG.get("lyrics_version") or "explicit"
+            version = _choose_version(results, base, duration_s, want)
+            if version and not any(x is base for x in version):
+                log(f"lyrics: using the {want} version of {title}")
+                return _pick_lrclib(version, duration_s) or got
             return got
     # lyrics.ovh: plain lyrics only, from other lyric sites
     for a in dict.fromkeys((artist, lead)):
@@ -1906,6 +1967,9 @@ SENSITIVITY = {           # (minimum level, x room noise) to START listening, an
 }
 
 
+START_CONFIRM_SECONDS = 4     # sound has to keep going this long after a loud sample to count as a record starting
+
+
 def _sens():
     return SENSITIVITY.get(CFG.get("mic_sensitivity") or "normal", SENSITIVITY["normal"])
 
@@ -2393,6 +2457,7 @@ async def _turntable_inner(app, mic, shz):
     active_since = 0.0
     heard = []                # recent songs Shazam recognized on the turntable (no record loaded)
     needle_drop = False       # music just started after a silence: the next song recognized opens the side
+    start_mark = None         # one loud sample woke the mic; not yet known to be music (L.fed at that moment)
 
     tried_albums = set()
 
@@ -2636,12 +2701,7 @@ async def _turntable_inner(app, mic, shz):
                     log(f"sample level {level:.4f} (music cutoff {music_cutoff():.4f})")
                     set_mode(app, mic, "active")
                     active_since = now
-                    needle_drop = True
-                    heard = []                # a new record (or side): the songs before it don't pair with this one
-                    app.pop("album_ask_off_until", None)    # and "don't ask" was about the last record, not this one
-                    if rec and rec.tracks:
-                        rec_gaps = L.gap_count
-                        show_record(app, rec, rec.on_music_start())
+                    start_mark = L.fed        # nothing goes on screen until the sound keeps going (below)
                     break
             continue
 
@@ -2673,7 +2733,10 @@ async def _turntable_inner(app, mic, shz):
         if listen_now:
             quiet_limit = max(quiet_limit, 30)
         if now - max(L.last_music, active_since) > quiet_limit:
-            if rec:
+            if start_mark is not None:
+                start_mark = None            # a bump, or the noise some mics make when they open
+                log("it didn't keep going: not music")
+            elif rec:
                 rec.on_stop()
                 if rec.side_done:
                     log(f"side {rec.tracks[rec.idx]['side']} finished")
@@ -2684,8 +2747,24 @@ async def _turntable_inner(app, mic, shz):
             last_probe = now
             continue
 
+        # One loud sample isn't a record starting: wait for a few seconds of steady sound after it before
+        # showing the record's next song. (Listen now asks Shazam either way.)
+        if start_mark is not None:
+            if L.fed - start_mark >= START_CONFIRM_SECONDS * mic.sr and now - L.last_music < 0.6:
+                start_mark = None
+                needle_drop = True
+                heard = []                # a new record (or side): the songs before it don't pair with this one
+                app.pop("album_ask_off_until", None)    # and "don't ask" was about the last record, not this one
+                if rec and rec.tracks:
+                    rec_gaps = L.gap_count
+                    first = rec.on_music_start()
+                    rec.track_started = active_since         # it started with that first sample, not now
+                    show_record(app, rec, first)
+            elif not listen_now:
+                continue
+
         # Record mode: follow the tracklist between Shazam checks
-        if rec and rec.tracks and rec.idx is not None:
+        if start_mark is None and rec and rec.tracks and rec.idx is not None:
             if rec.pending_gap and now - rec.pending_gap > 45:
                 rec.pending_gap = 0.0            # Shazam never got to answer: drop the question
             if L.gap_count != rec_gaps and L.sound_for >= 1.0:
@@ -3880,6 +3959,8 @@ async def api_config(request):
             pass
     if "follow_album" in body:
         cfg["follow_album"] = CFG["follow_album"] = bool(body.get("follow_album"))
+    if body.get("lyrics_version") in ("explicit", "clean"):
+        cfg["lyrics_version"] = CFG["lyrics_version"] = body["lyrics_version"]
     if "album_mode" in body:
         cfg["album_mode"] = CFG["album_mode"] = bool(body.get("album_mode"))
     if "guide_done" in body:
@@ -5698,6 +5779,7 @@ async def api_now(request):
                               "album_mode": CFG.get("album_mode", False),
                               "guide_done": bool(CFG.get("guide_done")),
                               "pc_media": CFG.get("pc_media", "music"),
+                              "lyrics_version": CFG.get("lyrics_version") or "explicit",
                               "ask_medium": bool(st.track and st.track.get("source") in ROOM_SOURCES and st.track.get("status") == "playing"
                                                  and not st.track.get("medium") and not room_medium(request.app)),
                               "discogs_ready": discogs_ready(),
@@ -5774,13 +5856,15 @@ async def shazam_page(artist, title):
 async def api_info(request):
     st: State = request.app["state"]
     tid = request.query.get("id", "")
-    if tid in st.info_cache:
+    want = CFG.get("lyrics_version") or "explicit"
+    fresh = lambda i: not i.get("lyrics") or i.get("lyrics_version") == want     # else: looked up for the other setting
+    if tid in st.info_cache and fresh(st.info_cache[tid]):
         return web.json_response(st.info_cache[tid])
     t = st.history.get(tid)
     if not t or not t.get("artist"):
         return web.json_response({"lyrics": None, "bio": None})
     saved = st.db.cache_get("info:" + tid, 30)
-    if saved is not None:
+    if saved is not None and fresh(saved):
         st.info_cache[tid] = saved
         return web.json_response(saved)
     old = st.db.cache_get("info:" + tid, 100000)       # an older saved copy, kept forever as a fallback
@@ -5792,7 +5876,11 @@ async def api_info(request):
     shazam = None
     if not any(l.get("name") == "Shazam" for l in t.get("links") or []):
         shazam = await shazam_page(t["artist"], t["title"])
-    info = {"lyrics": lyrics, "synced": synced, "bio": bio, "shazam": shazam,
+    version = want
+    if not lyrics and old and old.get("lyrics"):      # a failed lookup never throws away lyrics it already had
+        lyrics, synced, version = old["lyrics"], old.get("synced"), old.get("lyrics_version")
+    bio = bio or (old or {}).get("bio")
+    info = {"lyrics": lyrics, "synced": synced, "lyrics_version": version, "bio": bio, "shazam": shazam,
             "genius": "https://genius.com/search?q=" + urllib.parse.quote(f"{main_artist(t['artist'])} {clean_title(t['title'])}")}
     st.info_cache[tid] = info
     if lyrics or bio:                  # don't keep a page that came back empty (a lookup may have failed)

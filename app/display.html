@@ -891,6 +891,9 @@
       <button class="pill" data-ts="1.3">Large</button><button class="pill" data-ts="1.6">Extra large</button></div></div>
   <div class="setting" data-key="lyricsBeside">
     <div>Lyrics beside the album art<small>The words scroll along with the song when timed lyrics exist. The screen then shows just the title, artist and album around the cover.</small></div><div class="switch"></div></div>
+  <div class="setting" id="lyrVerRow" style="cursor:default">
+    <div>Lyrics version<small>Some songs have lyrics both as sung and with the swearing taken out. This picks which one shows when both can be found.</small></div>
+    <div class="sizes"><button class="pill" data-lv="explicit">Explicit</button><button class="pill" data-lv="clean">Clean</button></div></div>
   <div class="setting" id="fsSetting">
     <div>Fullscreen<small id="fsHint">Hides the browser's bars until you leave the page.</small></div><div class="switch"></div></div>
   <h3 style="margin-top:3vmin;margin-bottom:0">On the main screen</h3>
@@ -1256,6 +1259,7 @@ async function poll() {
     mediaDefault = d.media_default || "";
     $("followAlbumRow").classList.toggle("on", d.follow_album !== false);
     $("albumModeRow").classList.toggle("on", !!d.album_mode);
+    setLyricsVersion(d.lyrics_version || "explicit");
     maybeGuide(d);
     document.querySelectorAll("#pcMediaRow [data-pm]").forEach(b => b.classList.toggle("on", b.dataset.pm === (d.pc_media || "music")));
     document.querySelectorAll("#mediaRow [data-rm]").forEach(b => b.classList.toggle("on", b.dataset.rm === mediaDefault));
@@ -1427,10 +1431,10 @@ $("scanStop").addEventListener("click", stopScan);
 let lyr = { id: null, synced: null, lines: [], idx: -1 }, lyrUserScroll = 0;
 function loadLyrics(t) {
   if (lyr.id === t.id) return;
-  lyr = { id: t.id, synced: null, lines: [], idx: -1 };
+  const mine = lyr = { id: t.id, synced: null, lines: [], idx: -1 };
   const box = $("lyricLines"); box.innerHTML = ""; box.className = ""; $("lyricsCol").scrollTop = 0;
   getInfo(t.id).then(d => {
-    if (lyr.id !== t.id) return;
+    if (lyr !== mine) return;
     if (d.synced && d.synced.length) {
       lyr.synced = d.synced;
       box.innerHTML = d.synced.map(([, w]) => w ? `<p>${esc(w)}</p>` : `<div class="gap"></div>`).join("");
@@ -2504,6 +2508,27 @@ $("pcMediaRow").addEventListener("click", async e => {
   e.stopPropagation();
   document.querySelectorAll("#pcMediaRow [data-pm]").forEach(x => x.classList.toggle("on", x === b));
   try { await fetch("/api/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pc_media: b.dataset.pm }) }); } catch (err) {}
+});
+let lyricsVersion = null;
+function setLyricsVersion(v) {            // the setting is shared by every screen: look the words up again when it changes
+  document.querySelectorAll("#lyrVerRow [data-lv]").forEach(x => x.classList.toggle("on", x.dataset.lv === v));
+  if (lyricsVersion === v) return;
+  const first = lyricsVersion === null;
+  lyricsVersion = v;
+  if (first) return;
+  for (const k in infoCache) delete infoCache[k];
+  infoFor = null;
+  lyr = { id: null, synced: null, lines: [], idx: -1 };
+  if (current && document.body.classList.contains("lyrics-show")) loadLyrics(current);
+  if ($("info").classList.contains("open")) openInfo(infoTrack);
+}
+$("lyrVerRow").addEventListener("click", async e => {
+  const b = e.target.closest("[data-lv]"); if (!b) return;
+  e.stopPropagation();
+  try {
+    const r = await fetch("/api/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lyrics_version: b.dataset.lv }) });
+    if (r.ok) setLyricsVersion(b.dataset.lv);
+  } catch (err) {}
 });
 $("albumModeRow").addEventListener("click", async () => {
   const on = !$("albumModeRow").classList.contains("on");
